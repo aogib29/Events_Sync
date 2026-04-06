@@ -78,7 +78,7 @@ def get_latest_vimeo_video():
         "sort": "date",
         "direction": "desc",
         "per_page": 1,
-        "fields": "uri,link,name,pictures",
+        "fields": "uri,link,name,pictures,download,files",
     }
 
     resp = requests.get(
@@ -94,32 +94,76 @@ def get_latest_vimeo_video():
 
     video = data[0]
 
+    download_url = None
+
+    # Preferred: official Vimeo download links
+    for item in (video.get("download") or []):
+        link = item.get("link")
+        if link:
+            download_url = link
+            break
+
+    # Fallback: look through files payload
+    if not download_url:
+        files = video.get("files") or []
+
+        if isinstance(files, dict):
+            candidates = []
+            for value in files.values():
+                if isinstance(value, list):
+                    candidates.extend(value)
+                elif isinstance(value, dict):
+                    candidates.append(value)
+        elif isinstance(files, list):
+            candidates = files
+        else:
+            candidates = []
+
+        for item in candidates:
+            link = item.get("link")
+            if link:
+                download_url = link
+                break
+
+    if not download_url:
+        print("⚠️ Vimeo video payload did not include download/file links:")
+        print(json.dumps(video, indent=2)[:8000])
+        raise Exception(
+            "Latest Vimeo video was found, but the Vimeo API response did not include "
+            "any usable download/file links."
+        )
+
     return {
         "url": video.get("link"),
         "uri": video.get("uri"),
+        "download": download_url,
         "pictures": video.get("pictures") or {},
     }
 # ---------------- AUDIO EXTRACTION ----------------
 def extract_audio(video_url):
-    print("Extracting audio with yt-dlp...")
+    print("Extracting audio...")
+    video_path = "/tmp/temp_video.mp4"
     audio_path = "/tmp/sermon_audio.mp3"
-    output_base = "/tmp/sermon_audio"
 
-    # Clean up old files first
+    if os.path.exists(video_path):
+        os.remove(video_path)
     if os.path.exists(audio_path):
         os.remove(audio_path)
 
+    subprocess.run(["curl", "-L", video_url, "-o", video_path], check=True)
     subprocess.run([
-        "yt-dlp",
-        "--extract-audio",
-        "--audio-format", "mp3",
-        "--audio-quality", "192K",
-        "-o", f"{output_base}.%(ext)s",
-        video_url,
+        "ffmpeg", "-y",
+        "-i", video_path,
+        "-vn",
+        "-acodec", "libmp3lame",
+        "-ac", "2",
+        "-ab", "192k",
+        "-ar", "44100",
+        audio_path,
     ], check=True)
 
     if not os.path.exists(audio_path):
-        raise Exception(f"Audio extraction failed: {audio_path} was not created")
+        raise Exception("Audio extraction failed: MP3 file was not created")
 
     return audio_path
 
@@ -514,7 +558,7 @@ def main():
     print("🗕 Fetching sermon details from Google Sheet...")
     details = get_sheet_details()
     vimeo = get_latest_vimeo_video()
-    audio_path = extract_audio(vimeo["url"])
+    audio_path = extract_audio(vimeo["download"])
     spreaker_desc = f"{details['passage']} | {details['preacher']}"
     spreaker_url, episode_id = upload_to_spreaker(audio_path, details["title"], spreaker_desc)
     slug = slugify(details["title"], details["date"])
