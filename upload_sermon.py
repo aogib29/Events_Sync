@@ -74,14 +74,64 @@ def write_webflow_item_id_to_sheet(item_id: str):
 # ---------------- VIMEO ----------------
 def get_latest_vimeo_video():
     headers = {"Authorization": f"Bearer {VIMEO_ACCESS_TOKEN}"}
-    params = {"sort": "date", "direction": "desc", "per_page": 1}
-    resp = requests.get("https://api.vimeo.com/me/videos", headers=headers, params=params)
+    params = {
+        "sort": "date",
+        "direction": "desc",
+        "per_page": 1,
+        "fields": "uri,link,name,pictures,download,files",
+    }
+
+    resp = requests.get(
+        "https://api.vimeo.com/me/videos",
+        headers=headers,
+        params=params,
+    )
     resp.raise_for_status()
-    video = resp.json()["data"][0]
+
+    data = resp.json().get("data", [])
+    if not data:
+        raise Exception("No Vimeo videos found on the account.")
+
+    video = data[0]
+
+    download_url = None
+
+    # First choice: Vimeo's download links
+    download_items = video.get("download") or []
+    for item in download_items:
+        link = item.get("link")
+        if link:
+            download_url = link
+            break
+
+    # Fallback: progressive file links if available
+    if not download_url:
+        files = video.get("files") or []
+
+        # Sometimes files may be a dict with a progressive key
+        if isinstance(files, dict):
+            progressive_files = files.get("progressive") or []
+        else:
+            progressive_files = files
+
+        for item in progressive_files:
+            link = item.get("link")
+            if link:
+                download_url = link
+                break
+
+    if not download_url:
+        raise Exception(
+            "Latest Vimeo video does not have a downloadable file link. "
+            "Enable downloads for that video in Vimeo, or make sure your token "
+            "has access to file/download links."
+        )
+
     return {
-        "url": video["link"],
-        "uri": video["uri"],
-        "download": video.get("download", [{}])[0].get("link")
+        "url": video.get("link"),
+        "uri": video.get("uri"),
+        "download": download_url,
+        "pictures": video.get("pictures") or {},
     }
 
 # ---------------- AUDIO EXTRACTION ----------------
