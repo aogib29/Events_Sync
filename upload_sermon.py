@@ -72,12 +72,43 @@ def write_webflow_item_id_to_sheet(item_id: str):
     print(f"📝 Wrote webflow_item_id to sheet: {item_id}")
 
 # ---------------- VIMEO ----------------
-def get_latest_vimeo_video():
+def clean_title(text):
+    text = (text or "").lower().strip()
+    text = re.sub(r"[^a-z0-9\s]", "", text)
+    text = re.sub(r"\s+", " ", text)
+    return text
+
+def title_similarity(a, b):
+    a_clean = clean_title(a)
+    b_clean = clean_title(b)
+
+    if not a_clean or not b_clean:
+        return 0
+
+    if a_clean == b_clean:
+        return 100
+
+    a_words = set(a_clean.split())
+    b_words = set(b_clean.split())
+
+    if not a_words or not b_words:
+        return 0
+
+    overlap = len(a_words & b_words)
+    score = int((overlap / max(len(b_words), 1)) * 100)
+
+    # boost substring match
+    if b_clean in a_clean or a_clean in b_clean:
+        score += 25
+
+    return min(score, 100)
+
+def get_matching_vimeo_video(target_title):
     headers = {"Authorization": f"Bearer {VIMEO_ACCESS_TOKEN}"}
     params = {
         "sort": "date",
         "direction": "desc",
-        "per_page": 1,
+        "per_page": 10,
         "fields": "uri,link,name,pictures,download,files",
     }
 
@@ -88,24 +119,42 @@ def get_latest_vimeo_video():
     )
     resp.raise_for_status()
 
-    data = resp.json().get("data", [])
-    if not data:
+    videos = resp.json().get("data", [])
+    if not videos:
         raise Exception("No Vimeo videos found on the account.")
 
-    video = data[0]
+    print(f"🔎 Looking for Vimeo title match to sheet title: {target_title}")
+
+    scored = []
+    for video in videos:
+        video_title = video.get("name", "")
+        score = title_similarity(video_title, target_title)
+        scored.append((score, video))
+
+    scored.sort(key=lambda x: x[0], reverse=True)
+
+    print("📋 Recent Vimeo candidates:")
+    for score, video in scored:
+        print(f" - score={score:>3} | title={video.get('name', '(untitled)')}")
+
+    best_score, best_video = scored[0]
+
+    if best_score < 40:
+        raise Exception(
+            f"No strong Vimeo title match found for sheet title '{target_title}'. "
+            f"Best candidate was '{best_video.get('name', '')}' with score {best_score}."
+        )
 
     download_url = None
 
-    # Preferred: official Vimeo download links
-    for item in (video.get("download") or []):
+    for item in (best_video.get("download") or []):
         link = item.get("link")
         if link:
             download_url = link
             break
 
-    # Fallback: look through files payload
     if not download_url:
-        files = video.get("files") or []
+        files = best_video.get("files") or []
 
         if isinstance(files, dict):
             candidates = []
@@ -126,18 +175,21 @@ def get_latest_vimeo_video():
                 break
 
     if not download_url:
-        print("⚠️ Vimeo video payload did not include download/file links:")
-        print(json.dumps(video, indent=2)[:8000])
+        print("⚠️ Matched Vimeo video payload did not include download/file links:")
+        print(json.dumps(best_video, indent=2)[:8000])
         raise Exception(
-            "Latest Vimeo video was found, but the Vimeo API response did not include "
-            "any usable download/file links."
+            f"Matched Vimeo video '{best_video.get('name', '')}' was found, "
+            f"but it did not include any usable download/file links."
         )
 
+    print(f"✅ Matched Vimeo video: {best_video.get('name')}")
+
     return {
-        "url": video.get("link"),
-        "uri": video.get("uri"),
+        "url": best_video.get("link"),
+        "uri": best_video.get("uri"),
+        "name": best_video.get("name"),
         "download": download_url,
-        "pictures": video.get("pictures") or {},
+        "pictures": best_video.get("pictures") or {},
     }
 # ---------------- AUDIO EXTRACTION ----------------
 def extract_audio(video_url):
@@ -557,7 +609,7 @@ def upsert_webflow_by_sheet_id(
 def main():
     print("🗕 Fetching sermon details from Google Sheet...")
     details = get_sheet_details()
-    vimeo = get_latest_vimeo_video()
+    vimeo = get_matching_vimeo_video(details["title"])
     audio_path = extract_audio(vimeo["download"])
     spreaker_desc = f"{details['passage']} | {details['preacher']}"
     spreaker_url, episode_id = upload_to_spreaker(audio_path, details["title"], spreaker_desc)
