@@ -1,0 +1,44 @@
+name: Trellis Sermon Publisher
+# Intentionally dispatch-only. The Supabase scheduler owns the clock.
+on:
+  workflow_dispatch:
+    inputs:
+      plan_id:
+        description: Trellis sermon plan identifier
+        required: true
+        type: string
+      attempt_id:
+        description: Current publishing lease identifier
+        required: true
+        type: string
+
+permissions:
+  contents: read
+concurrency:
+  group: trellis-sermon-${{ inputs.plan_id }}
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install worker dependencies
+        run: pip install requests==2.32.5
+      - name: Install audio processing tools
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Run isolated regression tests
+        run: python -m unittest discover -s tests -p 'test_trellis_sermon_worker.py'
+      - name: Run leased publication
+        env:
+          TRELLIS_SERMON_WORKER_URL: ${{ secrets.TRELLIS_SERMON_WORKER_URL }}
+          TRELLIS_SERMON_WORKER_TOKEN: ${{ secrets.TRELLIS_SERMON_WORKER_TOKEN }}
+          TRELLIS_SERMON_PLAN_ID: ${{ inputs.plan_id }}
+          TRELLIS_SERMON_ATTEMPT_ID: ${{ inputs.attempt_id }}
+          VIMEO_ACCESS_TOKEN: ${{ secrets.VIMEO_ACCESS_TOKEN }}
+          WEBFLOW_TOKEN: ${{ secrets.WEBFLOW_TOKEN }}
+          SPREAKER_ACCESS_TOKEN: ${{ secrets.SPREAKER_ACCESS_TOKEN }}
+        run: python trellis_sermon_worker.py
