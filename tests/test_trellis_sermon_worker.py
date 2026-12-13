@@ -1,10 +1,12 @@
 import copy
+import io
 import os
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
+from contextlib import redirect_stdout
 
 import trellis_sermon_worker as w
 
@@ -72,7 +74,8 @@ class Providers:
 
 class WorkerTests(unittest.TestCase):
     def setUp(self):
-        # Fixture outcomes must never appear as real Actions job summaries.
+        # Keep fixture outcomes out of both the Actions log and the job summary.
+        self.enterContext(redirect_stdout(io.StringIO()))
         self.enterContext(patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": ""}))
 
     def test_second_runner_rejected_before_provider_access(self):
