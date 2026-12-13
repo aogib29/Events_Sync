@@ -4,7 +4,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import trellis_sermon_worker as w
 
@@ -71,6 +71,50 @@ class Providers:
         return copy.deepcopy(self.live)
 
 class WorkerTests(unittest.TestCase):
+    def setUp(self):
+        # Fixture outcomes must never appear as real Actions job summaries.
+        self.enterContext(patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": ""}))
+
+    def test_second_runner_rejected_before_provider_access(self):
+        ident = "00000000-0000-4000-8000-000000000001"
+        c = w.Control("https://fixture.supabase.co/functions/v1/trellis-sermon-publisher",
+                      "x"*32, ident, ident)
+        response = Mock(status_code=409)
+        response.json.return_value = {"ok": False, "error": "lease_unavailable"}
+        factory = Mock()
+        with patch.object(w.requests, "post", return_value=response) as post:
+            w.run(c, factory)
+        self.assertEqual(post.call_count, 1)
+        self.assertEqual(post.call_args.kwargs["json"]["action"], "claim")
+        factory.assert_not_called()
+
+    def test_listing_without_file_rechecks_only_selected_video(self):
+        p = object.__new__(w.Providers)
+        listing = fixture_video()
+        direct = {**listing, "user":{"uri":"/users/777"},
+                  "files":[{"link":"https://example.test/file.mp4","type":"video/mp4"}]}
+        p.api = Mock(side_effect=[{"data":[listing]}, {"uri":"/users/777"}, direct])
+        video, ident = p.find_video(DETAILS["title"], WEEK, None)
+        self.assertEqual(ident, "123")
+        self.assertEqual(p.api.call_args.args[2], "/videos/123")
+        self.assertEqual(w.download_link(video), "https://example.test/file.mp4")
+
+    def test_waiting_for_file_then_reuses_draft_and_uploads_once(self):
+        c, p = Control(), Providers()
+        download = p.download_and_extract
+        p.download_and_extract = Mock(side_effect=w.Status("waiting","waiting_video"))
+        with tempfile.TemporaryDirectory() as td:
+            summary = Path(td)/"summary"
+            with patch.dict(os.environ, {"GITHUB_STEP_SUMMARY":str(summary)}):
+                w.run(c, lambda _: p)
+                self.assertIn("Pending automatic retry (waiting_video)", summary.read_text())
+                self.assertEqual((p.drafts,p.uploads,c.finalized),(1,0,0))
+                self.assertFalse(c.job["podcastStarted"])
+                p.download_and_extract = download
+                w.run(c, lambda _: p)
+                self.assertIn("publishing completed", summary.read_text())
+        self.assertEqual((p.drafts,p.uploads,p.publishes,c.finalized),(1,1,1,1))
+
     def test_match_only_exact_recent_recording(self):
         old=fixture_video("1",timestamp="2026-11-29T19:00:00Z")
         new=fixture_video("2")

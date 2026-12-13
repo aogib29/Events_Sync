@@ -245,6 +245,15 @@ class Providers:
             attention("ambiguous_video")
         if explicit and match.group(1) != explicit:
             attention("ambiguous_video")
+        if not explicit:
+            # A listing can match the title before it carries a usable file.
+            # Recheck just this recording once, with the normal ownership guard.
+            try:
+                download_link(v)
+            except Status as exc:
+                if exc.reason != "waiting_video":
+                    raise
+                return self.find_video(title, week, match.group(1))
         return v, match.group(1)
 
     def list_items(self, collection):
@@ -512,17 +521,30 @@ def publish_job(job, control, providers):
     control.finalize()
 
 
+def outcome(message):
+    # Only fixed status text and internal reason codes belong in Actions.
+    print(message)
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        try:
+            with open(summary, "a", encoding="utf-8") as stream:
+                print(message, file=stream)
+        except OSError:
+            pass  # Logging must never change the queue state.
+
+
 def run(control, provider_factory=Providers):
     job=control.claim()
     if not job:
-        print("No active publishing lease. No provider calls made.")
+        outcome("Attempt already claimed or expired. No provider calls made by this runner.")
         return
     try:
         publish_job(job,control,provider_factory(control))
-        print("Sermon publishing completed.")
+        outcome("Sermon publishing completed. Website, podcast and archive confirmed.")
     except Status as e:
         control.report(e.event,reason=e.reason)
-        print("Publishing status:",e.reason)
+        state = "Needs review" if e.event == "attention" else "Pending automatic retry"
+        outcome(f"{state} ({e.reason}).")
         if e.event=="attention":
             raise SystemExit(1) from None
     except LeaseLost:
@@ -532,7 +554,7 @@ def run(control, provider_factory=Providers):
         # Keep provider responses and URLs out of logs. If a podcast POST was
         # attempted, the queue turns this into attention instead of re-upload.
         control.report("retry",reason="provider_unavailable")
-        print("Publishing will resume from the saved checkpoint.")
+        outcome("Publishing incomplete. Check the saved Trellis status before retrying.")
 
 
 if __name__=="__main__":

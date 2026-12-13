@@ -15,10 +15,18 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: trellis-sermon-${{ inputs.plan_id }}
+  # A disconnected runner from an expired attempt must not block a fresh lease.
+  group: trellis-sermon-${{ inputs.plan_id }}-${{ inputs.attempt_id }}
   cancel-in-progress: false
 jobs:
   publish:
+    # Only the first healthy runner can atomically claim this Trellis attempt.
+    # The other exits on HTTP 409 before contacting any media provider.
+    name: Publish (runner ${{ matrix.slot }})
+    strategy:
+      fail-fast: false
+      matrix:
+        slot: [1, 2]
     runs-on: ubuntu-latest
     timeout-minutes: 50
     steps:
@@ -27,10 +35,17 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install worker dependencies
-        run: pip install requests==2.32.5
-      - name: Install audio processing tools
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+        timeout-minutes: 4
+        run: |
+          python -m pip install requests==2.32.5
+          # Use the verified Linux x86-64 wheel without refreshing Ubuntu mirrors.
+          echo 'imageio-ffmpeg==0.8.2 --hash=sha256:4749aa8d7c46c0c194373e97d0dba0b8cee66cd1c4fcea84a91ac37d46f79dc1' |
+            python -m pip install --only-binary=:all: --no-deps --require-hashes -r /dev/stdin
+          mkdir -p "$RUNNER_TEMP/audio"
+          ln -s "$(python -c 'import imageio_ffmpeg as f; print(f.get_ffmpeg_exe())')" "$RUNNER_TEMP/audio/ffmpeg"
+          echo "$RUNNER_TEMP/audio" >> "$GITHUB_PATH"
       - name: Run isolated regression tests
+        timeout-minutes: 2
         run: python -m unittest discover -s tests -p 'test_trellis_sermon_worker.py'
       - name: Run leased publication
         env:
